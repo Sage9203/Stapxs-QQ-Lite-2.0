@@ -64,7 +64,7 @@
                                 @click.stop="resetModify" />
                             <font-awesome-icon :icon="['fas', 'download']"
                                 @click.stop="download" />
-                            <font-awesome-icon v-if="canCors" :icon="['fas', 'clipboard']"
+                            <font-awesome-icon :icon="['fas', 'clipboard']"
                                 @click.stop="copy" />
                             <hr>
                             <font-awesome-icon :icon="['fas', 'share']"
@@ -176,10 +176,10 @@
 </template>
 
 <script setup lang="ts">
-import { PopInfo, PopType } from '@renderer/function/base'
+import { Logger, PopInfo, PopType } from '@renderer/function/base'
 import { mousemoveMask } from '@renderer/function/input'
 import { Img } from '@renderer/function/model/img'
-import { copyToClipboard } from '@renderer/function/utils/systemUtil'
+import { copyImageToClipboard } from '@renderer/function/utils/systemUtil'
 import {
 	downloadFile,
     vEsc,
@@ -472,12 +472,7 @@ function prevImg() {
  */
 async function download() {
     if (canCors) {
-        const data = await getBlob()
-        if (!data) {
-            new PopInfo().add(PopType.ERR, $t('下载失败'))
-            return
-        }
-        downloadFile(URL.createObjectURL(data), 'img.png', () => undefined, () => undefined)
+        await downloadCanvas()
     }else {
         if (!currentImg.value) return
         downloadFile(currentImg.value.src, 'img.png', () => undefined, () => undefined)
@@ -487,8 +482,14 @@ async function download() {
  * 复制图片
  */
 async function copy() {
-    const blob = await getBlob()
-    await copyBlob(blob)
+    const popInfo = new PopInfo()
+    try {
+        await copyImageToClipboard(getBlob)
+        popInfo.add(PopType.INFO, $t('复制成功'))
+    } catch (error) {
+        popInfo.add(PopType.ERR, $t('复制失败'))
+        new Logger().error(error as Error, '复制图片失败')
+    }
 }
 /**
  * 设置旋转角度
@@ -557,12 +558,13 @@ function editUndo() {
  * 下载
  */
 async function downloadCanvas() {
-    const data = await getBlob()
-    if (!data) {
+    try {
+        const data = await getBlob()
+        downloadFile(URL.createObjectURL(data), 'img.png', () => undefined, () => undefined)
+    } catch (error) {
         new PopInfo().add(PopType.ERR, $t('下载失败'))
-        return
+        new Logger().error(error as Error, '下载图片失败')
     }
-    downloadFile(URL.createObjectURL(data), 'img.png', () => undefined, () => undefined)
 }
 /**
  * 退出编辑
@@ -599,9 +601,7 @@ function editFinish() {
  * 复制编辑结果
  */
 async function editCopy() {
-    // 复制到剪切板
-    const blob = await getBlob()
-    await copyBlob(blob)
+    await copy()
 }
 //#endregion
 
@@ -1235,54 +1235,42 @@ function getImgCursorClassByTool(): string {
     }
 }
 
-/**
- * 将dataUrl复制到剪贴板
- * @param dataUrl
- */
-async function copyBlob(blob?: Blob) {
-    if (!blob) {
-        new PopInfo().add(PopType.ERR, $t('复制失败'))
-        return
-    }
-    await copyToClipboard([
-        new window.ClipboardItem({ 'image/png': blob })
-    ])
-    new PopInfo().add(PopType.INFO, $t('复制成功'))
-}
-
-async function getBlob(): Promise<Blob|undefined> {
-    return new Promise((resolve) => {
-        let tmpUrl
-        if (edit.value)
-            tmpUrl = canvas.value!.toDataURL('image/png')
-        else
-            tmpUrl = currentImg.value?.src
+async function getBlob(): Promise<Blob> {
+    return new Promise((resolve, reject) => {
+        const info = currentImgInfo.value
+        const tmpUrl = edit.value ? canvas.value?.toDataURL('image/png') : currentImg.value?.src
+        if (!info || !tmpUrl) return reject(new Error('图片加载失败'))
+        const rotation = modify.rotate
         const tmpImg = new Image()
         const newCanvas = document.createElement('canvas')
         const newCtx = newCanvas.getContext('2d')
-        if (!newCtx) return resolve(undefined)
+        if (!newCtx) return reject(new Error('无法获取 Canvas 上下文'))
 
-        if (modify.rotate % 180 === 0) {
-            newCanvas.width = currentImgInfo.value!.width
-            newCanvas.height = currentImgInfo.value!.height
+        if (rotation % 180 === 0) {
+            newCanvas.width = info.width
+            newCanvas.height = info.height
         } else {
-            newCanvas.width = currentImgInfo.value!.height
-            newCanvas.height = currentImgInfo.value!.width
+            newCanvas.width = info.height
+            newCanvas.height = info.width
         }
 
-        if (canCors)
-            tmpImg.crossOrigin = 'anonymous'
-        tmpImg.src = tmpUrl
+        tmpImg.crossOrigin = 'anonymous'
         tmpImg.onload = () => {
-            newCtx.translate(newCanvas.width / 2, newCanvas.height / 2)
-            newCtx.rotate(modify.rotate * Math.PI / 180)
-            newCtx.drawImage(tmpImg, -tmpImg.width / 2, -tmpImg.height / 2)
+            try {
+                newCtx.translate(newCanvas.width / 2, newCanvas.height / 2)
+                newCtx.rotate(rotation * Math.PI / 180)
+                newCtx.drawImage(tmpImg, -tmpImg.width / 2, -tmpImg.height / 2)
 
-            newCanvas.toBlob((blob) => {
-                if (!blob) return resolve(undefined)
-                resolve(blob)
-            })
+                newCanvas.toBlob((blob) => {
+                    if (!blob) return reject(new Error('图片转换失败'))
+                    resolve(blob)
+                }, 'image/png')
+            } catch (error) {
+                reject(error)
+            }
         }
+        tmpImg.onerror = () => reject(new Error('图片加载失败'))
+        tmpImg.src = tmpUrl
     })
 }
 
